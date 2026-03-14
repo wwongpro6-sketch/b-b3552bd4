@@ -1,0 +1,114 @@
+name: Build Flutter APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: 'Build ID'
+        required: true
+        type: string
+      username:
+        description: 'Telegram Username'
+        required: true
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+      checks: write
+      pull-requests: write
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+    
+    - name: Setup Java
+      uses: actions/setup-java@v3
+      with:
+        distribution: 'zulu'
+        java-version: '17'
+    
+    - name: Setup Flutter
+      uses: subosito/flutter-action@v2
+      with:
+        channel: 'stable'
+        cache: true
+    
+    - name: Install dependencies
+      run: flutter pub get
+      continue-on-error: false
+    
+    - name: Clean build
+      run: flutter clean
+      continue-on-error: false
+    
+    - name: Build APK (split per ABI)
+      run: flutter build apk --release --split-per-abi
+      continue-on-error: false
+      id: build
+    
+    - name: Get build ID
+      id: build_info
+      run: echo "build_id=${{ github.event.inputs.build_id || github.sha }}" >> $GITHUB_OUTPUT
+    
+    - name: Get start time
+      id: start_time
+      run: echo "start=$(date +%s)" >> $GITHUB_OUTPUT
+    
+    - name: Upload APK as artifact
+      uses: actions/upload-artifact@v3
+      with:
+        name: apk-files-${{ steps.build_info.outputs.build_id }}
+        path: |
+          build/app/outputs/flutter-apk/*.apk
+          build/app/outputs/apk/release/*.apk
+        retention-days: 1
+    
+    - name: Upload to Catbox
+      id: catbox
+      run: |
+        LINKS=""
+        for apk in $(find build/app/outputs -name "*.apk"); do
+          echo "Uploading $(basename $apk)..."
+          URL=$(curl -s -F "fileToUpload=@$apk" -F "reqtype=fileupload" https://catbox.moe/user/api.php)
+          if [[ $URL == https://* ]]; then
+            LINKS="$LINKS$(basename $apk):$URL,"
+            echo "✅ Uploaded: $(basename $apk)"
+          else
+            echo "::error::Failed to upload $(basename $apk)"
+            exit 1
+          fi
+        done
+        echo "links=$LINKS" >> $GITHUB_OUTPUT
+    
+    - name: Get end time
+      id: end_time
+      run: echo "end=$(date +%s)" >> $GITHUB_OUTPUT
+    
+    - name: Calculate duration
+      id: duration
+      run: |
+        START=${{ steps.start_time.outputs.start }}
+        END=${{ steps.end_time.outputs.end }}
+        DURATION=$((END - START))
+        MINUTES=$((DURATION / 60))
+        SECONDS=$((DURATION % 60))
+        echo "minutes=$MINUTES" >> $GITHUB_OUTPUT
+        echo "seconds=$SECONDS" >> $GITHUB_OUTPUT
+        echo "duration=${MINUTES} menit ${SECONDS} detik" >> $GITHUB_OUTPUT
+    
+    - name: Create GitHub Release
+      uses: softprops/action-gh-release@v1
+      with:
+        tag_name: build-${{ steps.build_info.outputs.build_id }}
+        name: Build ${{ steps.build_info.outputs.build_id }} for @${{ github.event.inputs.username }}
+        files: |
+          build/app/outputs/flutter-apk/*.apk
+        generate_release_notes: true
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
